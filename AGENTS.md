@@ -12,25 +12,26 @@ ESP32-S3 音乐播放器（面包板，无 PCB）：双音源 **Navidrome（本�
 ## 服务器（192.168.0.116，OpenStick「410 棒子」）
 
 - 服务：`qqmusic`(3210, ESP 契约层) / `qqweb`(3211, Navidrome 风格垫片+网页播放) / `navidrome`(4533) /
-  `usblinkd`(USB 串口链路) / `pulseaudio-system`(蓝牙音频) / `bluetooth` / `bt-latency.timer` /
-  `usb-watchdog.timer` / `wifi-watchdog.timer`
+  `pulseaudio-system`(蓝牙音频) / `bluetooth` / `bt-latency.timer` /
+  `usb-watchdog.timer` / `wifi-watchdog.timer` / `qqmusic-nightly.timer`(每天 03:00)
 - 曲库：`/mnt/usb/music`（exfat，~1000+ 首，QQ 下载落 `QQ下载/`）
-- 代码/配置：`/opt/qqmusic/{app,player,webapp,download,subsonic_api,bt}.py`、`data/player.json`、
+- 代码/配置：`/opt/qqmusic/{app,player,webapp,download,subsonic_api,bt,nightly_maintenance}.py`、`data/player.json`、
   `data/credential.json`（QQ 登录凭据）、`data/web.json`（垫片账号密码）
 - 播放器输出：`dac` = USB DAC（`alsa/hw:CARD=ECHOA,DEV=0`，无损直出）/
   `bt` = 蓝牙音箱（PulseAudio → `bluez_sink.C4_D7_DC_00_00_75.a2dp_sink`），
   `POST /v1/player/audio?target=bt|dac` 切换，音量按输出分别记忆
-- 关键接口：`/v1/health` `/v1/list?mode=fav` `/v1/url` `/v1/lyric` `/v1/player/*` `/v1/bt/*` `/v1/download/*`
+- 关键接口：`/v1/health` `/v1/list?mode=fav` `/v1/url` `/v1/lyric` `/v1/player/*` `/v1/bt/*`
+  `/v1/download/*` `/v1/cache/*`
 
 ## ESP 固件（`firmware/`）
 
 - 构建：`& "C:\Program Files\Git\bin\bash.exe" /e/program/esp-music/server/_scratch/_build.sh`
   （成功标志 `Project build complete`，日志 `server/_scratch/_build.log`）
-- OTA：`cd server/_scratch && export DEV_PASS=20120220 && ./venv/Scripts/python.exe _ota.py`
+- OTA：`cd server/_scratch && ./venv/Scripts/python.exe _ota.py`
   （ESP 在 192.168.0.105；不在线就扫 `192.168.0.x` 的 80 端口找）
 - USB 刷机（ESP 插电脑出现 COM 口时）：`/e/Espressif/idf.sh -p COM4 flash`
 - 主要组件：`player`（本机解码/队列/定时关闭）、`ui`（LVGL 页面+按键）、`web_console`（`/api/*`）、
-  `audio_engine`、`qqmusic`、`subsonic`、`net_mgr`、`usblink`
+  `audio_engine`、`qqmusic`、`subsonic`、`net_mgr`
 - 设备菜单：本机 / 服务器 / 蓝牙音箱；设置里有 WiFi、QQ 登录、亮度、**定时关闭**（5/10/20/30+自定义）
 - ⚠️ **内部 SRAM 只剩 ~19KB**：httpd 要 8KB 栈。新任务/新页面必须「按需创建」或放 PSRAM
   （踩过：启动时创建任务/页面 → httpd 起不来，网页和 OTA 全废）
@@ -56,6 +57,11 @@ ESP32-S3 音乐播放器（面包板，无 PCB）：双音源 **Navidrome（本�
 | 取消收藏曾经"不支持" | ⚠️ 2026-11-22 复测：**上游已支持**（unlike_song 真删得掉，回读收藏数递减）。旧的"只能加不能删"结论已作废 |
 | git push 报 connection reset / 连不上 GitHub | 本机**必须走 7890 代理**（git 全局已配）；**不要**加 `-c http.proxy=` 去禁用代理。凭证用 `-c credential.helper="!gh auth git-credential"` |
 | 名字叫 `CON` 的文件 | Windows 保留设备名，`git add -A` 报 `unable to stat 'CON'`；`head`/读它会把命令挂死，只能 `rm -f` |
+| 凌晨任务歌单缺新歌 | 顺序必须是：下载/缓存 → `startScan` → 等 `scanning=false` → 重建「收藏」歌单 |
+| 补歌词 Permission denied | `/mnt/usb/music` 是 exfat，`qqmusic` 不能直写；必须先写 `data/dl_stage`，再走 `qqmusic-install-dl install ... qqdl` |
+| 凌晨任务报告写不进去 | `data/*_report.json` 必须归 `qqmusic:qqmusic`；不要用 root 长期运行维护脚本 |
+| 收藏歌单读 DB 失败 | 维护服务需 `SupplementaryGroups=navidrome`，`/var/lib/navidrome` 保持 `navidrome:navidrome 750` |
+| 「每日30首」歌单不存在 | 这是按用户要求：每日30首只做本地缓存，不创建 Navidrome 歌单 |
 
 ## 常用脚本（`server/_scratch/`）
 
@@ -63,7 +69,17 @@ ESP32-S3 音乐播放器（面包板，无 PCB）：双音源 **Navidrome（本�
 - `_build.sh` 固件构建；`_ota.py` 网络 OTA
 - `sync_fav.py`（服务器上 `sync-fav`）：QQ 收藏 → 曲库补下载
 - `sync_fav_playlist.py`（`sync-fav-playlist`）：QQ 收藏按顺序做 Navidrome 歌单「收藏」
+- `nightly_maintenance.py`：03:00 收藏补齐 → 每日30首缓存 → 扫描等待 → 收藏歌单
 - `tools/gen_assets.py`：改网页后重新生成内嵌资源（`assets.bin` + `web_index_gz.c`），必须重跑再 build
+
+## 当前权威文档
+
+- `docs/architecture.md`：当前架构与播放/缓存链路
+- `docs/development.md`：构建、OTA、服务器部署、开发约束
+- `docs/operations.md`：服务、定时器、存储、排障
+- `docs/api.md`：`/v1/*` 与 ESP `/api/*`
+
+`交接说明.md` 和 `docs/开发记录/` 是历史资料，信息有价值但可能早于当前实现。
 
 ## 用户偏好
 

@@ -1,89 +1,99 @@
 # ESP-Music
 
-自研 WiFi 音乐播放器 —— 自己画的板 + 自己写的固件。
+ESP32-S3 音乐终端：ESP 可以本机解码出声，也可以作为服务器播放器或蓝牙音箱的遥控器与显示屏。音乐来源有两套：
+
+- Navidrome：本地曲库，USB 盘 `/mnt/usb/music`
+- QQ 音乐：服务器上的自建契约层，负责搜索、播放地址、登录、缓存和下载
 
 ```
-Navidrome ──WiFi──> ESP32-S3-N16R8 ──I2S──> ES8388 ──> 3.5mm 耳机
-                         │
-                         ├── ST7735 160×128 彩屏 (LVGL)
-                         ├── 4 个按键 + 旋转编码器
-                         └── 网页控制台
+                         ┌─────────────────────────────┐
+QQ 音乐上游 ────────────>│ qqmusic :3210               │
+                         │ FastAPI 契约层 + mpv 播放器  │
+                         │ 下载/缓存/歌单/凌晨维护      │
+                         └──────────────┬──────────────┘
+                                        │ USB DAC / PulseAudio
+Navidrome :4533 <──── USB 曲库           │
+       │                                ├──> 蓝牙音箱
+       │                                │
+       └────────── WiFi ────────────────┴──> ESP32-S3
+                                             ├─ 本机 ES8388 解码输出
+                                             ├─ ST7735 160×128 UI
+                                             ├─ 按键/屏幕搜索
+                                             └─ 网页控制台 / OTA
 ```
 
-**先读 [`交接说明.md`](交接说明.md)** —— 项目全貌、引脚表、编译方式、坑、下一步都在那里。
+## 当前状态
 
----
+- 固件主线：`firmware/`，分支 `breadboard`
+- 服务器主线：`server/_scratch/ref/qqservice/`，分支 `main`
+- 硬件：面包板实机；PCB 与 V2/TF 卡资料保留在 `pcb/`，不代表当前固件状态
+- 三种播放出口：ESP 本机、服务器 USB DAC、服务器蓝牙音箱
+- 服务器蓝牙 QQ 歌曲采用“资源准备完成后播放”，播放期间不预取下一首
+- 每天 03:00 执行收藏补齐、每日30首缓存、Navidrome 扫描、收藏歌单同步
 
-## 快速导航
+## 先读哪些文档
 
-| 我想… | 去哪 |
+| 目标 | 文档 |
 |---|---|
-| 看懂整个项目 | [`交接说明.md`](交接说明.md) |
-| **编固件** | `cd firmware && /e/Espressif/idf.sh build` |
-| 改固件代码 | `firmware\components\`（15 个组件）/ `firmware\main\app_main.c` |
-| 看硬件设计 | `pcb\`（工程包 `.epro2` / Gerber / BOM / 引脚表）|
-| 了解设计思路 | `docs\开发记录\方案与进度（正式）.md`（47KB，最全）|
-| 快速浏览全部代码 | `docs\esp-music-全部代码.txt`（带行号索引，省 token）|
-| 查踩过的坑 | `docs\开发记录\`（19 篇专题）+ `docs\踩坑与设计记忆\`（见下方说明）|
-| **做 TF 卡 / 编码器 / 离线模式** | `docs\踩坑与设计记忆\esp-music-tfcard-plan.md` ＋ `docs\开发记录\esp-music-m9-offline-tf.md` |
+| 当前系统架构与数据流 | [docs/architecture.md](docs/architecture.md) |
+| 本地开发、构建、OTA、服务器部署 | [docs/development.md](docs/development.md) |
+| 服务、定时器、存储、排障 | [docs/operations.md](docs/operations.md) |
+| `/v1/*`、`/api/*` 接口 | [docs/api.md](docs/api.md) |
+| 历史开发记录索引 | [docs/README.md](docs/README.md) |
+| 旧硬件/PCB 交接材料 | [交接说明.md](交接说明.md) |
 
-> ⚠️ `docs\踩坑与设计记忆\` 目录在交接时**丢失过**（原计划的精选 10 篇没跟过来）。
-> 2026-10-06 先重建了其中最关键的一篇：`esp-music-tfcard-plan.md`（TF 卡/编码器方案）。
-> 其余 9 篇只剩 `README`/`交接说明` 里的引用，**迄今仍未找回** —— 看到悬空引用别奇怪。
+`交接说明.md` 和 `docs/开发记录/` 是历史资料，包含有价值的踩坑记录，但其中 PCB、TF 卡、分支和接口信息可能早于当前实现。新开发以 `docs/architecture.md`、`docs/development.md`、`docs/operations.md`、`docs/api.md` 为准。
 
+## 快速开始
 
----
+### 构建与 OTA
 
-## 三条铁律
+```powershell
+cd E:\program\esp-music
+$env:PROCESSOR_ARCHITECTURE='AMD64'
+& "C:\Program Files\Git\bin\bash.exe" /e/program/esp-music/server/_scratch/_build.sh
 
-1. **别提交 `sdkconfig.local` / `sdkconfig`** —— 里面有明文 WiFi 和 Navidrome 密码。
-2. **编固件别直接敲 `idf.py`** —— 用 `/e/Espressif/idf.sh`（绕开中文用户名 + Git Bash 两个坑）。
-3. **内部 SRAM 只有 308KB** —— 加任何新组件/页面前先做内存核算，BLE 已砍就是被它逼的。
-
----
-
-## 状态
-
-**面包板与 PCB 是两条独立分支**（各自把板型钉死在 `sdkconfig.forced` 里，互不干扰）：
-
-| 分支 | 内容 | 状态 |
-|---|---|---|
-| `breadboard` | **原版 + 24bit 输出**：无编码器 / TF 卡 / 离线模式 | ✅ 已实机验证，面包板上跑的就是它 |
-| `v2-pcb` | M9 全部功能：旋转编码器、TF 卡离线曲库、在线/离线双模式、收藏同步、网页接口 **+ 24bit 输出** | 🚧 编译通过，**等板子做出来才能真机验证** |
-
-### 🎵 24bit 解码（2026-10-07，两条分支都有）
-
-改动前整条链路写死 16bit，24bit FLAC 被压成 16bit 才进 DAC。现在：
-
-- **>16bit 的源** → 24bit 输出（**32bit 槽 + MSB 左对齐**，ES8388 `0x17=0x00`）
-- **≤16bit 的源** → 16bit 输出（与改动前**逐字节相同**）
-- 回退：`audio_engine.c` 顶部 `#define AUDIO_OUT_ALLOW_24BIT 0`
-- ⚠️ 为什么不用 24bit 槽：`bclk_div = mclk/(2×槽位宽)` 必须整除（256/48 非整数），32bit 槽才整除
-- ⚠️ **听感上基本听不出来**（−96dB 级差异埋在模拟噪声地板下）；真正的瓶颈是 MCLK 抖动
-- 详情：`docs\开发记录\esp-music-24bit.md`（含真机抓出的两个 bug 与修法）
-
-```bash
-git switch breadboard   # 面包板线（原版）
-git switch v2-pcb       # PCB 线（M9）
+cd server\_scratch
+.\venv\Scripts\python.exe .\_ota.py
 ```
 
-⚠️ **切分支后必须删 `firmware/sdkconfig` 再编译**（它是生成物，跨分支会残留旧配置）。
+成功标志是构建日志出现 `Project build complete`。日志位于 `server/_scratch/_build.log`。
 
-### 编译与烧录
+USB 刷机：
 
 ```bash
-cd firmware
-# 只改代码（大多数情况）——不要 fullclean
-/e/Espressif/idf.sh build && /e/Espressif/idf.sh -p COM4 app-flash monitor
-
-# 换板型 / 切分支 —— 必须 fullclean
-/e/Espressif/idf.sh fullclean && /e/Espressif/idf.sh build
+/e/Espressif/idf.sh -p COM4 flash
 ```
 
-实测：改一个 `.c` → **30.9 秒**；什么都没改 → **1.9 秒**；全量 → **181 秒**（约 3 分钟，
-2033 个目标文件）；开了 ccache 后全量热缓存 **122 秒**（省 33%）。
-`app-flash` 只烧 app 分区（约 50 秒），全量烧要 ~2.5 分钟（每次都会重写 1.8MB 的 assets）。
+### 服务器状态检查
 
-- 📌 板子到货后的**校准清单（10 项）**：`docs\开发记录\esp-music-m9-offline-tf.md` 第 7 节
-- ⏳ v2-pcb 线还没做：离线 seek（现在是"从头重播"）、标签解析（离线时长/封面）、卡热插拔
+```bash
+curl -s 127.0.0.1:3210/v1/health
+curl -s 127.0.0.1:3210/v1/player/status
+curl -s 127.0.0.1:3210/v1/cache/status
+systemctl list-timers qqmusic-nightly.timer
+```
 
+## 项目边界
+
+- 项目运行在可信局域网内，`3210` 和 `3211` 没有鉴权，不应直接暴露到公网。
+- `data/credential.json`、`data/player.json`、`data/web.json`、`sdkconfig.local` 含凭据，禁止提交。
+- 服务器内存只有约 376–461MB，避免新增常驻进程和大型缓存。
+- ESP 内部 SRAM 长期只剩约 19KB；新页面/任务应放 PSRAM 或按需创建。
+- 测试蓝牙音量必须低于 20%，当前文档中的实测均未高于 13%。
+
+## 目录
+
+```text
+esp-music/
+├── firmware/                 ESP-IDF 固件仓库
+├── server/_scratch/
+│   ├── ref/qqservice/        服务器源码仓库
+│   ├── _build.sh             固件构建入口
+│   └── _ota.py               OTA 工具
+├── docs/                     当前文档 + 历史开发记录
+├── pcb/                      PCB / BOM / EDA 资料
+├── tools/                    项目辅助脚本
+├── env/                      本机 IDF 环境包装
+└── 归档/                     历史备份压缩包
+```
