@@ -102,13 +102,26 @@
 | GET | `/stop` | 停止 |
 | GET | `/seek?pos_ms=` | 跳转 |
 | GET | `/volume?level=` | 设置输出音量 |
+| GET | `/repeat?mode=sequence\|list\|single\|shuffle` | 设置自动续播顺序 |
 | GET | `/queue` | 队列明细 |
 | GET | `/more` | 加载更多 |
 | GET | `/modes` | 后端模式 |
 | GET | `/search?source=&q=` | 服务器侧搜索 |
 | GET | `/cover` | 封面代理 |
 | POST | `/audio?target=dac\|bt` | 切换输出 |
+| GET | `/output` | 当前实际播放设备（DAC / ESP / 蓝牙音箱） |
+| POST | `/output?target=dac\|esp\|bt` | 通过 ESP 编排三档播放设备 |
+| GET | `/sleep` | 查询 ESP 定时关闭剩余时间 |
+| POST | `/sleep?min=5` | 设置定时关闭；`min=0` 取消 |
+| GET | `/favorite` | 当前歌曲收藏状态 |
+| POST | `/favorite?on=1\|0` | 收藏或取消当前歌曲（QQ / Navidrome） |
 | GET | `/devices` | 声卡列表 |
+
+`/output` 是网页控制台使用的三档代理：`dac` 让 ESP 处于服务器模式并把服务器输出切到 USB DAC，
+`bt` 让 ESP 处于服务器模式并把服务器输出切到蓝牙音箱，`esp` 让 ESP 停止远程播放并切回板载输出。
+ESP 离线时仍可直接切换 DAC/蓝牙；ESP 选项不可用。
+
+定时关闭由 ESP 执行，`/sleep` 是网页控制台使用的代理；到点后暂停当前实际播放输出。
 
 ### `/v1/player/status` 关键契约
 
